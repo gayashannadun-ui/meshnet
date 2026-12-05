@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meshnet — Nodes</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0b1220;color:#e5e7eb;max-width:900px;margin:2rem auto;padding:0 1rem}
+h1{color:#34d399} table{width:100%;border-collapse:collapse;margin-top:1rem}
+th,td{padding:.5rem;border-bottom:1px solid #334155;text-align:left;font-size:.9rem}
+code{color:#7dd3fc} .ok{color:#34d399}
+</style>
+</head>
+<body>
+<h1>Meshnet</h1>
+<p>Free, self-hosted WireGuard mesh — <span class="ok">●</span> <span id="health">loading…</span></p>
+<p>Network: <code>10.100.0.0/24</code> · Server: <code>10.100.0.1</code></p>
+<table><thead><tr><th>Hostname</th><th>Mesh IP</th><th>Endpoint</th><th>Last seen</th></tr></thead>
+<tbody id="nodes"><tr><td colspan="4">Loading…</td></tr></tbody></table>
+<script>
+async function load(){
+  const h = await (await fetch('/api/health')).json();
+  document.getElementById('health').textContent =
+    `control plane ok · WireGuard port ${h.wg_port}`;
+  const nodes = await (await fetch('/api/nodes')).json();
+  document.getElementById('nodes').innerHTML = nodes.length ? nodes.map(n =>
+    `<tr><td>${n.hostname}</td><td><code>${n.ip}</code></td><td>${n.endpoint||'—'}</td><td>${new Date(n.last_seen*1000).toLocaleString()}</td></tr>`).join('')
+    : '<tr><td colspan="4">No nodes yet — enrol one with the client agent.</td></tr>';
+}
+load(); setInterval(load, 10000);
+</script>
+</body>
+</html>
