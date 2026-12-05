@@ -18,6 +18,7 @@ Without --up it only writes the config and prints it — safe to run anywhere.
 import argparse
 import base64
 import os
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -28,7 +29,20 @@ from cryptography.hazmat.primitives.asymmetric import x25519
 
 STATE_DIR = Path.home() / ".meshnet"
 PRIVATE_KEY_FILE = STATE_DIR / "private.key"
-CONF_PATH = Path(os.environ.get("MESHNET_CONF_PATH", "/etc/wireguard/wg0.conf"))
+# On Windows there is no /etc/wireguard — keep the config next to the keys
+# (and let --up / wg-quick be a no-op there); on Linux/macOS use the
+# standard WireGuard location unless MESHNET_CONF_PATH overrides it.
+if os.name == "nt":
+    CONF_PATH = Path(os.environ.get("MESHNET_CONF_PATH", STATE_DIR / "wg0.conf"))
+else:
+    CONF_PATH = Path(os.environ.get("MESHNET_CONF_PATH", "/etc/wireguard/wg0.conf"))
+
+
+def _safe_chmod(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except (OSError, NotImplementedError):
+        pass
 
 
 def gen_keypair():
@@ -53,7 +67,7 @@ def get_or_create_keys():
         return priv, base64.b64encode(pub_raw).decode()
     priv, pub = gen_keypair()
     PRIVATE_KEY_FILE.write_text(priv)
-    os.chmod(PRIVATE_KEY_FILE, 0o600)
+    _safe_chmod(PRIVATE_KEY_FILE, 0o600)
     return priv, pub
 
 
@@ -88,7 +102,7 @@ def main():
 
     server = os.environ.get("MESHNET_SERVER", "http://localhost:8000").rstrip("/")
     enrol = os.environ.get("MESHNET_ENROL_KEY", "")
-    hostname = os.environ.get("MESHNET_HOSTNAME") or os.uname().nodename
+    hostname = os.environ.get("MESHNET_HOSTNAME") or platform.node() or "meshnet-node"
     endpoint = os.environ.get("MESHNET_ENDPOINT")  # public IP:51820, if known
     server_endpoint = os.environ.get("MESHNET_SERVER_ENDPOINT")
 
@@ -115,7 +129,7 @@ def main():
     try:
         CONF_PATH.parent.mkdir(parents=True, exist_ok=True)
         CONF_PATH.write_text(conf)
-        os.chmod(CONF_PATH, 0o600)
+        _safe_chmod(CONF_PATH, 0o600)
         print(f"Wrote {CONF_PATH} with {len(peers_data['peers'])} peers")
     except PermissionError:
         fallback = STATE_DIR / "wg0.conf"

@@ -16,8 +16,34 @@ Or: docker compose up
 import base64
 import os
 import sqlite3
+import sys
 import time
 from pathlib import Path
+
+
+def _is_frozen() -> bool:
+    """True when running from a PyInstaller one-file exe."""
+    return getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")
+
+
+def _resource_path(relative: str) -> Path:
+    """Path to a bundled resource - works from source and from a frozen exe.
+
+    PyInstaller one-file extracts bundled data (--add-data) to sys._MEIPASS
+    at runtime; from source the same files live next to this file.
+    """
+    if _is_frozen():
+        return Path(sys._MEIPASS) / relative
+    return Path(__file__).resolve().parent / relative
+
+
+def _safe_chmod(path: Path, mode: int) -> None:
+    """chmod where supported; a no-op on platforms that reject it
+    (e.g. Windows, where os.chmod only honours the read-only bit)."""
+    try:
+        os.chmod(path, mode)
+    except (OSError, NotImplementedError):
+        pass
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
@@ -25,11 +51,19 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+# From source, data lives in <repo>/data. From a frozen exe, put it next
+# to the exe so it survives restarts (sys._MEIPASS is a temp dir).
+if _is_frozen():
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("MESHNET_DATA_DIR", BASE_DIR / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "meshnet.db"
 SERVER_KEY_PATH = DATA_DIR / "server_private.key"
+# Dashboard files: server/static/index.html from source,
+# or the bundled "static" dir (--add-data "server/static;static") in an exe.
+STATIC_DIR = _resource_path("static")
 
 NETWORK = "10.100.0.0/24"
 SERVER_IP = "10.100.0.1"
@@ -68,7 +102,7 @@ def get_server_keys() -> tuple[str, str]:
         return priv, _b64(pub_raw)
     priv, pub = gen_keypair()
     SERVER_KEY_PATH.write_text(priv)
-    os.chmod(SERVER_KEY_PATH, 0o600)
+    _safe_chmod(SERVER_KEY_PATH, 0o600)
     return priv, pub
 
 
@@ -288,4 +322,14 @@ def remove_node(public_key: str, x_enrol_key: str | None = Header(None)):
 
 @app.get("/")
 def dashboard():
-    return FileResponse(Path(__file__).parent / "static" / "index.html")
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+if __name__ == "__main__":
+    # Entry point for the PyInstaller exe: `meshnet-server.exe` just runs
+    # the server, no uvicorn command needed.
+    import uvicorn
+
+    _host = os.environ.get("MESHNET_HOST", "0.0.0.0")
+    _port = int(os.environ.get("MESHNET_PORT", "8000"))
+    uvicorn.run(app, host=_host, port=_port)
