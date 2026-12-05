@@ -1,0 +1,76 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+      - name: Build meshnet-server.exe
+        run: |
+          pyinstaller --onefile --clean --noconfirm `
+            --name meshnet-server `
+            --add-data "server/static;static" `
+            --hidden-import uvicorn `
+            --hidden-import uvicorn.logging `
+            --hidden-import uvicorn.loops `
+            --hidden-import uvicorn.loops.auto `
+            --hidden-import uvicorn.protocols `
+            --hidden-import uvicorn.protocols.http `
+            --hidden-import uvicorn.protocols.http.auto `
+            --hidden-import uvicorn.protocols.websockets `
+            --hidden-import uvicorn.protocols.websockets.auto `
+            server/main.py
+      - name: Build meshnet-agent.exe
+        run: |
+          pyinstaller --onefile --clean --noconfirm `
+            --name meshnet-agent `
+            client/meshnet_client.py
+      - name: Smoke-test the server exe
+        shell: pwsh
+        env:
+          MESHNET_ENROL_KEY: ci-test-key
+          MESHNET_DATA_DIR: ${{ runner.temp }}\meshnet-data
+        run: |
+          $proc = Start-Process -FilePath ".\dist\meshnet-server.exe" -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $health = Invoke-RestMethod -Uri "http://localhost:8000/api/health" -TimeoutSec 2
+                if ($health.status -eq "ok") { $ok = $true; break }
+              } catch { Start-Sleep -Seconds 2 }
+            }
+            if (-not $ok) { throw "meshnet-server.exe did not answer /api/health" }
+            $dash = Invoke-WebRequest -Uri "http://localhost:8000/" -UseBasicParsing
+            if ($dash.Content -notmatch "Meshnet") { throw "Dashboard did not return Meshnet HTML" }
+            Write-Host "Server exe OK"
+            $env:MESHNET_SERVER = "http://localhost:8000"
+            $agentOut = & ".\dist\meshnet-agent.exe" --dry-run 2>&1 | Out-String
+            if ($agentOut -notmatch "10.100.0.") { throw "meshnet-agent.exe --dry-run did not produce a mesh IP: $agentOut" }
+            Write-Host "Agent exe OK"
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+      - name: Upload Windows executables
+        uses: actions/upload-artifact@v4
+        with:
+          name: meshnet-windows-exe
+          path: |
+            dist/meshnet-server.exe
+            dist/meshnet-agent.exe
+          if-no-files-found: error
