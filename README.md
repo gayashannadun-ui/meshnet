@@ -84,10 +84,12 @@ python3 tests/test_api.py   # 11 checks, no server / WireGuard needed
 |---|---|---|---|
 | GET | `/api/health` | — | Status, network, server public key |
 | POST | `/api/register` | `X-Enrol-Key` | Register / re-register a node → mesh IP |
-| GET | `/api/nodes` | — | List all nodes |
-| GET | `/api/peers?public_key=…` | — | Full peer config for one node (also `/api/nodes/{key}/peers`) |
-| DELETE | `/api/nodes/{public_key}` | `X-Enrol-Key` | Remove a node |
-| GET | `/` | — | Web dashboard |
+| GET | `/api/stats` | — | Dashboard summary: total / online / offline nodes |
+| GET | `/api/nodes` | — | List all nodes (each with `status`: online if seen in last 5 min) |
+| POST | `/api/heartbeat` | — | Mark a node as seen now (updates its online status) |
+| DELETE | `/api/nodes?public_key=…` | `X-Enrol-Key` | Remove a node (query form — public keys contain `/`, so the path form is unreliable for real keys) |
+| DELETE | `/api/nodes/{public_key}` | `X-Enrol-Key` | Remove a node (kept for backwards compatibility) |
+| GET | `/` | — | Web dashboard — sidebar, stat cards, live nodes table with search/filter/remove, mesh topology, enrol instructions; auto-refreshes every 10 s |
 
 ## How this differs from Tailscale
 
@@ -122,7 +124,7 @@ python3 tests/test_api.py   # 11 checks, no server / WireGuard needed
 ```
 meshnet/
 ├── server/main.py            FastAPI control plane + SQLite + key generation
-├── server/static/index.html  Web dashboard (nodes, IPs, last seen)
+├── server/static/index.html  Web dashboard (stats, nodes table, topology, enrol guide)
 ├── client/meshnet_client.py  Node agent: keys, register, fetch peers, write wg0.conf
 ├── tests/test_api.py         11 end-to-end checks (2 fake nodes)
 ├── Dockerfile                Server image

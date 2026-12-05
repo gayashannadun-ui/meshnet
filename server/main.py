@@ -123,12 +123,27 @@ class RegisterRequest(BaseModel):
     endpoint: str | None = None  # e.g. "203.0.113.10:51820" (public IP:port)
 
 
+ONLINE_WINDOW_S = 300  # last_seen within 5 minutes counts as online
+
+
+def node_status(last_seen: int) -> str:
+    return "online" if int(time.time()) - int(last_seen) <= ONLINE_WINDOW_S else "offline"
+
+
+def node_out(row: dict) -> "NodeOut":
+    return NodeOut(hostname=row["hostname"], public_key=row["public_key"],
+                   ip=row["ip"], endpoint=row["endpoint"],
+                   last_seen=row["last_seen"],
+                   status=node_status(row["last_seen"]))
+
+
 class NodeOut(BaseModel):
     hostname: str
     public_key: str
     ip: str
     endpoint: str | None
     last_seen: int
+    status: str = "offline"
 
 
 # ---------- Endpoints ----------
@@ -151,23 +166,51 @@ def register(req: RegisterRequest, x_enrol_key: str | None = Header(None)):
                 "UPDATE nodes SET hostname=?, endpoint=?, last_seen=? "
                 "WHERE public_key=?",
                 (req.hostname, req.endpoint, now, req.public_key))
-            return NodeOut(**dict(row) | {"hostname": req.hostname,
-                                          "endpoint": req.endpoint,
-                                          "last_seen": now})
+            return node_out(dict(row) | {"hostname": req.hostname,
+                                         "endpoint": req.endpoint,
+                                         "last_seen": now})
         ip = next_ip()
         conn.execute(
             "INSERT INTO nodes (hostname, public_key, ip, endpoint, "
             "last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (req.hostname, req.public_key, ip, req.endpoint, now, now))
-        return NodeOut(hostname=req.hostname, public_key=req.public_key,
-                       ip=ip, endpoint=req.endpoint, last_seen=now)
+        return node_out({"hostname": req.hostname, "public_key": req.public_key,
+                         "ip": ip, "endpoint": req.endpoint, "last_seen": now})
 
 
 @app.get("/api/nodes", response_model=list[NodeOut])
 def list_nodes():
     with db() as conn:
         rows = conn.execute("SELECT * FROM nodes ORDER BY ip").fetchall()
-    return [NodeOut(**dict(r)) for r in rows]
+    return [node_out(dict(r)) for r in rows]
+
+
+@app.get("/api/stats")
+def stats():
+    """Dashboard summary — derivable from /api/health + /api/nodes, but
+    handy as one call. Backwards-compatible addition, no existing
+    endpoint changed."""
+    nodes = list_nodes()
+    online = sum(1 for n in nodes if n.status == "online")
+    return {"total": len(nodes), "online": online,
+            "offline": len(nodes) - online, "network": NETWORK,
+            "server_ip": SERVER_IP, "wg_port": WG_PORT}
+
+
+class HeartbeatRequest(BaseModel):
+    public_key: str
+
+
+@app.post("/api/heartbeat")
+def heartbeat(req: HeartbeatRequest):
+    """Mark a node as seen now (lets the dashboard show it online).
+    No enrol key needed — a public key alone cannot enrol a node."""
+    with db() as conn:
+        cur = conn.execute("UPDATE nodes SET last_seen=? WHERE public_key=?",
+                           (int(time.time()), req.public_key))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "Node not registered")
+    return {"ok": True}
 
 
 @app.get("/api/peers")
@@ -212,9 +255,24 @@ def _peers_for(public_key: str):
             "allowed_ips": [r["ip"] + "/32"],
             "persistent_keepalive": 25,
         })
-    return {"node": NodeOut(**dict(me)), "network": NETWORK,
+    return {"node": node_out(dict(me)), "network": NETWORK,
             "server_public_key": SERVER_PUBLIC_KEY,
             "server_ip": SERVER_IP, "wg_port": WG_PORT, "peers": peers}
+
+
+@app.delete("/api/nodes")
+def remove_node_by_query(public_key: str,
+                         x_enrol_key: str | None = Header(None)):
+    """Delete via query param — public keys contain / + =, so a path
+    segment is unreliable for real keys. Same auth/behaviour as the
+    path version below, which is kept for backwards compatibility."""
+    check_enrol_key(x_enrol_key)
+    with db() as conn:
+        cur = conn.execute("DELETE FROM nodes WHERE public_key = ?",
+                           (public_key,))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "Node not found")
+    return {"removed": public_key}
 
 
 @app.delete("/api/nodes/{public_key}")
