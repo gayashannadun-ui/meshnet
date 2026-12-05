@@ -84,6 +84,10 @@ peer list.
 - **Server exe exits immediately / dashboard blank:** check the
   enrol key is set and port 8000 is free (`netstat -ano | findstr 8000`).
   Run it from PowerShell so you can see its log output.
+  (Fixed in v2: the first Actions build failed this way because
+  PyInstaller had not bundled uvicorn's dynamically-loaded backends —
+  the workflow now uses `--collect-all uvicorn` etc., and
+  `server/main.py` pins `http="h11"` / `loop="asyncio"`.)
 - **Agent says connection refused:** `MESHNET_SERVER` must point at
   the server machine's IP/hostname, not `localhost` (unless the agent
   runs on the server itself), and the server must be running.

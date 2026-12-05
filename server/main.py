@@ -328,8 +328,41 @@ def dashboard():
 if __name__ == "__main__":
     # Entry point for the PyInstaller exe: `meshnet-server.exe` just runs
     # the server, no uvicorn command needed.
+    #
+    # Windows / PyInstaller notes (this is what broke the first GitHub
+    # Actions build, run 47571083701):
+    # - uvicorn loads its HTTP / WebSocket / lifespan backends with
+    #   import_from_string() at Config.load() time, so PyInstaller's
+    #   static analysis never sees them. The workflow therefore has to
+    #   --collect-all uvicorn (and fastapi/starlette/anyio/httptools/
+    #   websockets); without that the frozen exe dies instantly with
+    #   ModuleNotFoundError: No module named 'uvicorn.lifespan.on'
+    #   (or httptools_impl / websockets_impl) and never answers /api/health.
+    # - Pin the backends explicitly (loop="asyncio", http="h11",
+    #   ws="websockets-sansio") instead of "auto": h11 is pure Python,
+    #   so the exe does not depend on the httptools C extension or on
+    #   uvloop (unavailable on Windows) at startup, and
+    #   websockets-sansio is the non-deprecated replacement for the
+    #   old "websockets" backend in uvicorn 0.55+.
+    # - multiprocessing.freeze_support() is required for a PyInstaller
+    #   one-file exe on Windows whenever anything spawns a child
+    #   process; harmless on other platforms.
+    import multiprocessing
+    import traceback
+
     import uvicorn
 
+    multiprocessing.freeze_support()
     _host = os.environ.get("MESHNET_HOST", "0.0.0.0")
     _port = int(os.environ.get("MESHNET_PORT", "8000"))
-    uvicorn.run(app, host=_host, port=_port)
+    print(f"Meshnet server starting on {_host}:{_port} "
+          f"(data dir: {DATA_DIR})", flush=True)
+    try:
+        uvicorn.run(app, host=_host, port=_port, loop="asyncio",
+                    http="h11", ws="websockets-sansio", lifespan="on",
+                    log_level="info")
+    except Exception:
+        # Print the real error instead of exiting silently — in the
+        # frozen exe there is no other way to see why startup failed.
+        traceback.print_exc()
+        sys.exit(1)
